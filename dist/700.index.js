@@ -4345,8 +4345,8 @@ class Spec {
 
 // EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/rpc/server.js + 6 modules
 var rpc_server = __webpack_require__(9812);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/transaction_builder.js + 2 modules
-var transaction_builder = __webpack_require__(2931);
+// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/transaction_builder.js + 9 modules
+var transaction_builder = __webpack_require__(1738);
 // EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/sorobandata_builder.js
 var sorobandata_builder = __webpack_require__(7229);
 // EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/util/decode_encode_muxed_account.js

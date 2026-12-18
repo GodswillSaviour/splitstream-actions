@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { countIssuesByContributor } from '../src/counts.js';
 import type { Contribution } from '../src/ingest.js';
+import { computePayouts, ManifestError } from '../src/manifest.js';
 import { loadRegistry } from '../src/registry.js';
 import { join } from 'node:path';
 
@@ -88,5 +89,36 @@ describe('countIssuesByContributor', () => {
     const attribution = countIssuesByContributor([], REGISTRY);
     expect(attribution.countsByGithub.size).toBe(0);
     expect(attribution.unregistered).toHaveLength(0);
+  });
+
+  it('produces a clear error downstream when zero contributions were ingested', () => {
+    // Mirror of the index.ts flow: zero contributions -> empty counts map ->
+    // computePayouts must refuse loudly rather than emit an empty manifest.
+    const { countsByGithub } = countIssuesByContributor([], REGISTRY);
+    expect(countsByGithub.size).toBe(0);
+    expect(() => computePayouts(countsByGithub, REGISTRY, 1_000_000n)).toThrow(ManifestError);
+    expect(() => computePayouts(countsByGithub, REGISTRY, 1_000_000n)).toThrow(
+      /no issues were closed this cycle/,
+    );
+  });
+
+  it('produces a clear error downstream when every contribution is unregistered', () => {
+    // PRs merged by non-registry authors still count as contributions in the
+    // ingest, but they are never paid — the payable counts map ends up empty.
+    const { countsByGithub, unregistered } = countIssuesByContributor(
+      [
+        contribution({ prAuthor: 'ghost-author', issueNumber: 1 }),
+        contribution({ prAuthor: 'ghost-author', issueNumber: 2 }),
+      ],
+      REGISTRY,
+    );
+    expect(countsByGithub.size).toBe(0);
+    expect(unregistered).toEqual([
+      expect.objectContaining({ github: 'ghost-author', issues: 2 }),
+    ]);
+    expect(() => computePayouts(countsByGithub, REGISTRY, 1_000_000n)).toThrow(ManifestError);
+    expect(() => computePayouts(countsByGithub, REGISTRY, 1_000_000n)).toThrow(
+      /no issues were closed this cycle/,
+    );
   });
 });

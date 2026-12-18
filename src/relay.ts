@@ -2,7 +2,6 @@ import * as core from '@actions/core';
 import {
   BASE_FEE,
   Contract,
-  FeeBumpTransaction,
   Keypair,
   nativeToScVal,
   rpc,
@@ -384,7 +383,10 @@ export async function relayCycleRoot(opts: {
   prepared.sign(keypair);
 
   const feeBump = opts.feeBumpKeypair;
-  const toSubmit = feeBump === undefined ? prepared : new FeeBumpTransaction(prepared.toEnvelope(), networkPassphrase);
+  const toSubmit =
+    feeBump === undefined
+      ? prepared
+      : TransactionBuilder.buildFeeBumpTransaction(feeBump, BASE_FEE, prepared, networkPassphrase);
   if (feeBump !== undefined) {
     toSubmit.sign(feeBump);
   }

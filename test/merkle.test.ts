@@ -10,7 +10,7 @@ import {
   MerkleError,
   scvI128,
 } from '../src/merkle.js';
-import { nativeToScVal } from '@stellar/stellar-sdk';
+import { Keypair, nativeToScVal } from '@stellar/stellar-sdk';
 
 interface GoldenFixture {
   leaf: { stellar: string; amount: string; leafPayloadHex: string; leafHex: string };
@@ -104,7 +104,117 @@ describe('sorted-pair tree', () => {
     expect(root.toString('hex')).toBe(GOLDEN.leaf.leafHex);
   });
 
-  it('rejects an empty leaf set', () => {
+  it('rejects an empty leaf set with an explicit MerkleError', () => {
     expect(() => buildMerkleRoot([])).toThrow(MerkleError);
+    expect(() => buildMerkleRoot([])).toThrow('cannot build a Merkle tree from zero leaves');
+    let caught: unknown;
+    try {
+      buildMerkleRoot([]);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(MerkleError);
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as MerkleError).name).toBe('MerkleError');
+    expect((caught as MerkleError).message).toBe('cannot build a Merkle tree from zero leaves');
+  });
+});
+
+describe('pair sorting invariance (property)', () => {
+  // Deterministic PRNG so any failing case reproduces identically.
+  function mulberry32(seed: number): () => number {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function randomPubkey(rng: () => number): string {
+    const seed = Buffer.alloc(32);
+    for (let i = 0; i < 32; i++) seed[i] = Math.floor(rng() * 256);
+    return Keypair.fromRawEd25519Seed(seed).publicKey();
+  }
+
+  function randomLeaves(rng: () => number, n: number) {
+    return Array.from({ length: n }, () => ({
+      stellar: randomPubkey(rng),
+      amount: BigInt(Math.floor(rng() * 1_000_000_000) + 1),
+    }));
+  }
+
+  function shuffled<T>(rng: () => number, items: T[]): T[] {
+    const out = [...items];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [out[i], out[j]] = [out[j]!, out[i]!];
+    }
+    return out;
+  }
+
+  /** Reference implementation of the contract's sorted-pair parent hash. */
+  function sortedPairHash(a: Buffer, b: Buffer): Buffer {
+    const [lo, hi] = Buffer.compare(a, b) <= 0 ? [a, b] : [b, a];
+    return createHash('sha256').update(Buffer.concat([lo, hi])).digest();
+  }
+
+  it('produces the same root and leaf order for every permutation of a leaf set', () => {
+    const rng = mulberry32(0x5eed);
+    for (let trial = 0; trial < 30; trial++) {
+      const size = 1 + Math.floor(rng() * 7); // 1..7 leaves
+      const leaves = randomLeaves(rng, size);
+      const expected = buildMerkleRoot(leaves);
+      const expectedLeafHex = expected.leaves.map((leaf) => leaf.toString('hex'));
+      for (let permutation = 0; permutation < 6; permutation++) {
+        const tree = buildMerkleRoot(shuffled(rng, leaves));
+        expect(tree.root.equals(expected.root)).toBe(true);
+        expect(tree.leaves.map((leaf) => leaf.toString('hex'))).toEqual(expectedLeafHex);
+      }
+    }
+  });
+
+  it('orders each leaf pair by hash bytes, whichever side the smaller hash lands on', () => {
+    const rng = mulberry32(0xc0ffee);
+    let sawSortedAlready = false;
+    let sawFlipped = false;
+    // Each orientation has ~1/2 probability per draw; 200 trials is far beyond need.
+    for (let trial = 0; trial < 200 && !(sawSortedAlready && sawFlipped); trial++) {
+      const tree = buildMerkleRoot(randomLeaves(rng, 2));
+      const [left, right] = tree.leaves as [Buffer, Buffer];
+      const order = Buffer.compare(left, right);
+      if (order === 0) continue; // identical leaves — degenerate, skip
+      expect(tree.root.equals(sortedPairHash(left, right))).toBe(true);
+      if (order < 0) {
+        sawSortedAlready = true;
+      } else {
+        sawFlipped = true;
+        // An order-preserving concat (what a non-sorting impl would produce) must differ.
+        const unsorted = createHash('sha256').update(Buffer.concat([left, right])).digest();
+        expect(tree.root.equals(unsorted)).toBe(false);
+      }
+    }
+    expect(sawSortedAlready).toBe(true);
+    expect(sawFlipped).toBe(true);
+  });
+
+  it('sorts pairs by hash at every level, not just the leaves', () => {
+    const rng = mulberry32(0xbeef);
+    let sawInternalFlip = false;
+    for (let trial = 0; trial < 200 && !sawInternalFlip; trial++) {
+      const tree = buildMerkleRoot(randomLeaves(rng, 4));
+      // The two real level-1 parents, in position order.
+      const [p01, p23] = tree.levels[1] as [Buffer, Buffer];
+      expect(tree.root.equals(sortedPairHash(p01, p23))).toBe(true);
+      if (Buffer.compare(p01, p23) > 0) {
+        sawInternalFlip = true;
+        // If the upper-level pair were concatenated in position order, the root would differ.
+        const unsorted = createHash('sha256').update(Buffer.concat([p01, p23])).digest();
+        expect(tree.root.equals(unsorted)).toBe(false);
+      }
+    }
+    expect(sawInternalFlip).toBe(true);
   });
 });
