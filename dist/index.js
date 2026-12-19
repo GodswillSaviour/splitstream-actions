@@ -88007,7 +88007,7 @@ const _summary = new Summary();
  * @deprecated use `core.summary`
  */
 const markdownSummary = (/* unused pure expression or super */ null && (_summary));
-const summary = _summary;
+const summary_summary = _summary;
 //# sourceMappingURL=summary.js.map
 ;// CONCATENATED MODULE: ./node_modules/@actions/core/lib/path-utils.js
 
@@ -94442,10 +94442,6 @@ const external_node_path_namespaceObject = __WEBPACK_EXTERNAL_createRequire(impo
 ;// CONCATENATED MODULE: external "node:process"
 const external_node_process_namespaceObject = __WEBPACK_EXTERNAL_createRequire(import.meta.url)("node:process");
 var external_node_process_default = /*#__PURE__*/__nccwpck_require__.n(external_node_process_namespaceObject);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/rpc/server.js + 6 modules
-var rpc_server = __nccwpck_require__(9812);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/contract.js
-var contract = __nccwpck_require__(453);
 // EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/keypair.js + 2 modules
 var base_keypair = __nccwpck_require__(8477);
 // EXTERNAL MODULE: ./node_modules/yaml/dist/index.js
@@ -103900,8 +103896,17 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
             });
         }
     }
-    // Deterministic order regardless of API paging order: oldest merge first.
-    prs.sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number);
+    // Deterministic merged-time order: cycle-level dedup credits the first
+    // merged PR that closed an issue, so cross-repo iteration order must not
+    // decide attribution. Tie-break on owner/repo/number for stability.
+    prs.sort((a, b) => {
+        const byTime = Date.parse(a.mergedAt) - Date.parse(b.mergedAt);
+        if (byTime !== 0)
+            return byTime;
+        const ka = `${a.owner}/${a.repo}#${a.number}`;
+        const kb = `${b.owner}/${b.repo}#${b.number}`;
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
     return { prs, warnings };
 }
 async function ingestCycle(octokit, repos, sinceIso) {
@@ -103925,10 +103930,20 @@ async function ingestCycle(octokit, repos, sinceIso) {
 
 ;// CONCATENATED MODULE: ./src/counts.ts
 
+/** Serialized `unregistered_contributors` action output (deterministic JSON array). */
+function serializeUnregisteredContributors(unregistered) {
+    return JSON.stringify(unregistered);
+}
 function normalizeHandle(handle) {
     return handle.trim().replace(/^@/, '').toLowerCase();
 }
 function countIssuesByContributor(contributions, registry, options = {}) {
+    // Grouped by lowercased GitHub login so mixed-case spellings of one handle
+    // aggregate into one contributor instead of splitting into separate entries.
+    const buckets = new Map();
+    // Issues already counted this cycle, regardless of author — a close-reopen-
+    // re-close sequence adds nothing beyond the first close.
+    const seenIssues = new Set();
     const excludedHandles = new Set();
     if (options.excludedAuthors !== undefined) {
         for (const raw of options.excludedAuthors) {
@@ -103937,181 +103952,70 @@ function countIssuesByContributor(contributions, registry, options = {}) {
                 excludedHandles.add(normalized);
         }
     }
-    const totals = new Map();
     for (const contribution of contributions) {
         // Distinctness is per (owner, repo, issueNumber) — issue numbers are only
         // unique within a repo.
         const issueKey = `${contribution.owner}/${contribution.repo}#${contribution.issueNumber}`;
-        const entry = totals.get(contribution.prAuthor) ?? {
-            issues: new Set(),
-            repos: new Set(),
-        };
-        entry.issues.add(issueKey);
-        entry.repos.add(`${contribution.owner}/${contribution.repo}`);
-        totals.set(contribution.prAuthor, entry);
+        if (seenIssues.has(issueKey))
+            continue; // already counted this cycle (incl. reopen/re-close)
+        seenIssues.add(issueKey);
+        const loginKey = contribution.prAuthor.toLowerCase();
+        const repoKey = `${contribution.owner}/${contribution.repo}`;
+        const existing = buckets.get(loginKey);
+        if (existing !== undefined) {
+            existing.issues.add(issueKey);
+            existing.repos.add(repoKey);
+            continue;
+        }
+        const contributor = findContributor(registry, contribution.prAuthor);
+        buckets.set(loginKey, {
+            display: contributor?.github ?? contribution.prAuthor,
+            registered: contributor !== undefined,
+            issues: new Set([issueKey]),
+            repos: new Set([repoKey]),
+        });
     }
     const countsByGithub = new Map();
     const unregistered = [];
     const excluded = [];
-    for (const [handle, { issues, repos }] of totals) {
-        if (excludedHandles.has(normalizeHandle(handle))) {
-            excluded.push({ github: handle, issues: issues.size, repos: [...repos] });
+    for (const bucket of buckets.values()) {
+        const repos = [...bucket.repos].sort();
+        if (excludedHandles.has(normalizeHandle(bucket.display))) {
+            excluded.push({
+                github: bucket.display,
+                issues: bucket.issues.size,
+                repos,
+            });
             continue;
         }
-        const contributor = findContributor(registry, handle);
-        if (contributor === undefined) {
-            unregistered.push({ github: handle, issues: issues.size, repos: [...repos] });
+        if (!bucket.registered) {
+            unregistered.push({
+                github: bucket.display,
+                issues: bucket.issues.size,
+                repos,
+            });
             continue;
         }
-        const current = countsByGithub.get(contributor.github) ?? 0;
-        countsByGithub.set(contributor.github, current + issues.size);
+        countsByGithub.set(bucket.display, bucket.issues.size);
     }
-    return { countsByGithub, unregistered, excluded };
-}
-
-// EXTERNAL MODULE: external "node:crypto"
-var external_node_crypto_ = __nccwpck_require__(7598);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/xdr/generated/sc-val.js + 4 modules
-var sc_val = __nccwpck_require__(8497);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/xdr/generated/int128-parts.js
-var int128_parts = __nccwpck_require__(7013);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/xdr/index.js
-var xdr = __nccwpck_require__(8940);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/xdr/generated/public-key.js + 1 modules
-var public_key = __nccwpck_require__(2959);
-// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/xdr/generated/sc-address.js + 1 modules
-var sc_address = __nccwpck_require__(3309);
-;// CONCATENATED MODULE: ./src/merkle.ts
-
-
-/**
- * Merkle generation — must match splitstream-core's `merkle::leaf_hash` exactly.
- *
- * A leaf is
- *
- *   sha256( xdr_encode(ScVal(Address(stellar_pubkey))) || xdr_encode(ScVal(i128(amount))) )
- *
- * where both halves are the full ScVal XDR produced by soroban-sdk's `ToXdr`
- * trait (verified against the Rust SDK source: ToXdr serializes "to XDR in its
- * ScVal form", i.e. with the ScVal union discriminant):
- *
- *   - Address:   u32(SCV_ADDRESS=18) || u32(SC_ADDRESS_TYPE_ACCOUNT=0) || 32-byte ed25519
- *   - i128:      u32(SCV_I128=10) || int64 hi || uint64 lo   (two's complement, 128-bit)
- *
- * We do NOT use any Merkle library's default leaf hashing (e.g.
- * merkletreejs's double-sha256 of raw buffers) — the leaf bytes are produced
- * here, from the contract's exact XDR layout, and pinned by the cross-language
- * golden fixture in test/fixtures/merkle.golden.json.
- *
- * Tree construction: sorted-pair Merkle tree. At each level, children are
- * paired left-to-right and concatenated in ascending byte order before
- * hashing; an odd node is promoted to the next level unchanged. This must match
- * the verification algorithm in the contract's merkle.rs.
- */
-class MerkleError extends Error {
-    constructor(message, options) {
-        super(message, options);
-        this.name = 'MerkleError';
-    }
-}
-const I128_MIN = -(2n ** 127n);
-const I128_MAX = 2n ** 127n - 1n;
-/** ScVal encoding of a signed 128-bit amount (stroops), byte-identical to soroban-sdk's `i128.to_xdr()`. */
-function scvI128(amount) {
-    if (amount < I128_MIN || amount > I128_MAX) {
-        throw new MerkleError(`amount out of i128 range: ${amount}`);
-    }
-    const hi = BigInt.asIntN(64, amount >> 64n);
-    const lo = amount & 0xffffffffffffffffn;
-    return sc_val/* ScVal */.wq.scvI128(new int128_parts/* Int128Parts */.p({ hi: xdr/* Int64 */.CGN(hi), lo: xdr/* Uint64 */.Rf3(lo) }));
-}
-/** ScVal encoding of an ed25519 address, byte-identical to soroban-sdk's `Address.to_xdr()`. */
-function addressScVal(stellarPubkey) {
-    if (!strkey/* StrKey */.L8.isValidEd25519PublicKey(stellarPubkey)) {
-        throw new MerkleError(`invalid stellar public key: '${stellarPubkey}'`);
-    }
-    const pkBytes = strkey/* StrKey */.L8.decodeEd25519PublicKey(stellarPubkey);
-    const publicKey = public_key/* PublicKey */.J.publicKeyTypeEd25519(pkBytes);
-    const scAddress = sc_address/* ScAddress */.lu.scAddressTypeAccount(publicKey);
-    return sc_val/* ScVal */.wq.scvAddress(scAddress);
-}
-/** The 64-byte pre-image (Address XDR || i128 XDR) hashed into a leaf. */
-function leafPayload(stellarPubkey, amount) {
-    return Buffer.concat([addressScVal(stellarPubkey).toXDR(), scvI128(amount).toXDR()]);
-}
-/** sha256 of the leaf pre-image — the value compared against splitstream-core's `merkle::leaf_hash`. */
-function leafHash(stellarPubkey, amount) {
-    return (0,external_node_crypto_.createHash)('sha256').update(leafPayload(stellarPubkey, amount)).digest();
-}
-function hashSortedPair(a, b) {
-    const [lo, hi] = Buffer.compare(a, b) <= 0 ? [a, b] : [b, a];
-    return (0,external_node_crypto_.createHash)('sha256').update(Buffer.concat([lo, hi])).digest();
-}
-/**
- * Builds the sorted-pair Merkle tree over the payout leaves.
- *
- * Leaf order is deterministic: ascending stellar pubkey bytes. The manifest
- * entries may be in any order; the tree pins the order itself, so the root is
- * reproducible from the manifest alone.
- */
-function buildMerkleRoot(entries) {
-    if (entries.length === 0) {
-        throw new MerkleError('cannot build a Merkle tree from zero leaves');
-    }
-    const sorted = [...entries].sort((a, b) => {
-        const aKey = Buffer.from(strkey/* StrKey */.L8.decodeEd25519PublicKey(a.stellar));
-        const bKey = Buffer.from(strkey/* StrKey */.L8.decodeEd25519PublicKey(b.stellar));
-        return Buffer.compare(aKey, bKey);
+    // Deterministic output for tooling and summaries: unregistered authors are
+    // deduplicated (one entry per case-insensitive login) and sorted by handle;
+    // each entry's repos are sorted. Display casing is not lowercased/mutated.
+    unregistered.sort((a, b) => {
+        const la = a.github.toLowerCase();
+        const lb = b.github.toLowerCase();
+        if (la !== lb)
+            return la < lb ? -1 : 1;
+        return a.github < b.github ? -1 : a.github > b.github ? 1 : 0;
     });
-    let level = sorted.map((entry) => leafHash(entry.stellar, entry.amount));
-    const levels = [level];
-    while (level.length > 1) {
-        const next = [];
-        for (let i = 0; i < level.length; i += 2) {
-            const left = level[i];
-            const right = level[i + 1];
-            next.push(right === undefined ? left : hashSortedPair(left, right));
-        }
-        level = next;
-        levels.push(level);
-    }
-    return { root: level[0], leaves: levels[0], levels };
-}
-/**
- * Extracts the bottom-up sorted-pair Merkle proof (sibling hashes) for a
- * `(stellarPubkey, amount)` leaf from a tree built by {@link buildMerkleRoot}.
- *
- * Matches `contracts/vault/src/merkle.rs::verify_proof`: at each level where
- * the node has a sibling, that sibling is appended; an odd promoted node adds
- * no sibling at that level.
- */
-function getMerkleProof(tree, stellarPubkey, amount) {
-    const target = leafHash(stellarPubkey, amount);
-    let idx = tree.leaves.findIndex((leaf) => leaf.equals(target));
-    if (idx === -1) {
-        throw new MerkleError(`leaf for (${stellarPubkey}, ${amount}) is not present in the Merkle tree`);
-    }
-    const proof = [];
-    for (let levelIdx = 0; levelIdx < tree.levels.length - 1; levelIdx++) {
-        const level = tree.levels[levelIdx];
-        const siblingIdx = idx % 2 === 0 ? idx + 1 : idx - 1;
-        if (siblingIdx < level.length) {
-            proof.push(level[siblingIdx]);
-        }
-        idx = Math.floor(idx / 2);
-    }
-    return proof;
-}
-/**
- * Verifies a sorted-pair Merkle proof for `(stellarPubkey, amount)` against
- * `root`, mirroring `contracts/vault/src/merkle.rs::verify_proof`.
- */
-function verifyMerkleProof(stellarPubkey, amount, proof, root) {
-    let hash = leafHash(stellarPubkey, amount);
-    for (const sibling of proof) {
-        hash = hashSortedPair(hash, sibling);
-    }
-    return hash.equals(root);
+    excluded.sort((a, b) => {
+        const la = normalizeHandle(a.github);
+        const lb = normalizeHandle(b.github);
+        if (la !== lb)
+            return la < lb ? -1 : 1;
+        return a.github < b.github ? -1 : a.github > b.github ? 1 : 0;
+    });
+    return { countsByGithub, unregistered, excluded };
 }
 
 // EXTERNAL MODULE: external "node:crypto"
@@ -104222,8 +104126,45 @@ function merkle_buildMerkleRoot(entries) {
     }
     return { root: level[0], leaves: levels[0], levels };
 }
+/**
+ * Extracts the bottom-up sorted-pair Merkle proof (sibling hashes) for a
+ * `(stellarPubkey, amount)` leaf from a tree built by {@link buildMerkleRoot}.
+ *
+ * Matches `contracts/vault/src/merkle.rs::verify_proof`: at each level where
+ * the node has a sibling, that sibling is appended; an odd promoted node adds
+ * no sibling at that level.
+ */
+function getMerkleProof(tree, stellarPubkey, amount) {
+    const target = leafHash(stellarPubkey, amount);
+    let idx = tree.leaves.findIndex((leaf) => leaf.equals(target));
+    if (idx === -1) {
+        throw new merkle_MerkleError(`leaf for (${stellarPubkey}, ${amount}) is not present in the Merkle tree`);
+    }
+    const proof = [];
+    for (let levelIdx = 0; levelIdx < tree.levels.length - 1; levelIdx++) {
+        const level = tree.levels[levelIdx];
+        const siblingIdx = idx % 2 === 0 ? idx + 1 : idx - 1;
+        if (siblingIdx < level.length) {
+            proof.push(level[siblingIdx]);
+        }
+        idx = Math.floor(idx / 2);
+    }
+    return proof;
+}
+/**
+ * Verifies a sorted-pair Merkle proof for `(stellarPubkey, amount)` against
+ * `root`, mirroring `contracts/vault/src/merkle.rs::verify_proof`.
+ */
+function verifyMerkleProof(stellarPubkey, amount, proof, root) {
+    let hash = leafHash(stellarPubkey, amount);
+    for (const sibling of proof) {
+        hash = hashSortedPair(hash, sibling);
+    }
+    return hash.equals(root);
+}
 
 ;// CONCATENATED MODULE: ./src/manifest.ts
+
 
 
 
@@ -104501,6 +104442,10 @@ function buildManifest(opts) {
     };
 }
 
+// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/rpc/server.js + 6 modules
+var rpc_server = __nccwpck_require__(9812);
+// EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/contract.js
+var contract = __nccwpck_require__(453);
 // EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/numbers/index.js
 var numbers = __nccwpck_require__(8370);
 // EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/base/transaction_builder.js + 9 modules
@@ -104510,6 +104455,7 @@ var scval = __nccwpck_require__(6519);
 // EXTERNAL MODULE: ./node_modules/@stellar/stellar-sdk/lib/esm/rpc/api.js
 var api = __nccwpck_require__(2361);
 ;// CONCATENATED MODULE: ./src/relay.ts
+
 
 
 
@@ -104542,6 +104488,42 @@ class RelayError extends Error {
         super(message, options);
         this.name = 'RelayError';
     }
+}
+/**
+ * Resolves the Soroban RPC endpoint. An explicit `rpc_url` input always wins
+ * over the per-network registry default.
+ */
+function resolveRpcUrl(rpcUrlInput, network) {
+    return rpcUrlInput !== '' ? rpcUrlInput : defaultRpcUrl(network);
+}
+/**
+ * Builds the relay context (RPC server, vault contract, oracle keypair) for a
+ * non-dry-run cycle. Not called when `dryRun` is true.
+ */
+function createRelayContext(opts) {
+    const rpcUrl = resolveRpcUrl(opts.rpcUrlInput, opts.network);
+    const server = new rpc_server/* RpcServer */.vO(rpcUrl);
+    const vault = new contract/* Contract */.N(opts.vaultContract);
+    const keypair = base_keypair/* Keypair */.A.fromSecret(opts.oracleSecret);
+    return { server, vault, keypair, rpcUrl };
+}
+/**
+ * Returns the relay context only when relaying is enabled. A dry run returns
+ * `undefined` before touching the Soroban server constructor or the oracle
+ * keypair, so it stays side-effect free and makes no network calls.
+ */
+function createRelayContextForRun(opts) {
+    if (opts.dryRun)
+        return undefined;
+    if (opts.oracleSecret === undefined || opts.oracleSecret === '') {
+        throw new RelayError('ORACLE_SECRET_KEY is required when dry_run is false');
+    }
+    return createRelayContext({
+        rpcUrlInput: opts.rpcUrlInput,
+        network: opts.network,
+        vaultContract: opts.vaultContract,
+        oracleSecret: opts.oracleSecret,
+    });
 }
 function scvU64(value) {
     let asBigInt;
@@ -104720,6 +104702,29 @@ async function ledgerCloseTime(server, ledgerSeq) {
     return new Date(ledgerCloseTimeSeconds(ledger.ledgerCloseTime) * 1000).toISOString();
 }
 /**
+ * Formats the Soroban simulation CPU and read/write footprint from a prepared
+ * transaction, or returns `null` when the envelope carries no Soroban data.
+ */
+function formatSimulationFootprint(tx) {
+    const envelope = tx.toEnvelope();
+    if (envelope.type !== 'envelopeTypeTx')
+        return null;
+    const ext = envelope.v1.tx.ext;
+    if (ext.type !== 'sorobanData')
+        return null;
+    const { footprint, instructions, diskReadBytes, writeBytes } = ext.sorobanData.resources;
+    return (`cpu=${instructions} instructions, ` +
+        `read_only=${footprint.readOnly.length} key(s), ` +
+        `read_write=${footprint.readWrite.length} key(s), ` +
+        `read_bytes=${diskReadBytes}, write_bytes=${writeBytes}`);
+}
+function assertTransactionSource(tx, expectedSource) {
+    if (tx.source !== expectedSource) {
+        throw new RelayError(`transaction source mismatch: built transaction source is ${tx.source}, ` +
+            `expected oracle account ${expectedSource}; refusing to sign`);
+    }
+}
+/**
  * Builds, signs, submits and confirms `post_cycle_root(cycle_id, root, total_amount)`.
  *
  * The oracle keypair comes from the `ORACLE_SECRET_KEY` secret (loaded by the
@@ -104757,6 +104762,7 @@ async function relayCycleRoot(opts) {
         .addOperation(vault.call('post_cycle_root', scvU64(cycleId), (0,scval/* nativeToScVal */.o5)(root), scvI128(totalAmount)))
         .setTimeout(transaction_builder/* TimeoutInfinite */.KU)
         .build();
+    assertTransactionSource(tx, actualOracle);
     let prepared;
     try {
         prepared = await server.prepareTransaction(tx);
@@ -104764,6 +104770,11 @@ async function relayCycleRoot(opts) {
     catch (err) {
         throw new RelayError(`prepareTransaction for post_cycle_root failed: ${describeRelayError(err)}`, { cause: err });
     }
+    const footprintSummary = formatSimulationFootprint(prepared);
+    if (footprintSummary !== null) {
+        info(`post_cycle_root simulation footprint: ${footprintSummary}`);
+    }
+    assertTransactionSource(prepared, actualOracle);
     prepared.sign(keypair);
     const feeBump = opts.feeBumpKeypair;
     const toSubmit = feeBump === undefined
@@ -104797,7 +104808,8 @@ async function relayCycleRoot(opts) {
     // A SUCCESS status only proves the call executed. Read the cycle back and
     // compare the stored root/amount before reporting the relay as complete —
     // this is what makes "relayed" mean "the chain agrees with the manifest".
-    const onChain = await verifyPostedCycle({
+    const verify = opts.verifyPostedCycle ?? verifyPostedCycle;
+    const onChain = await verify({
         server,
         vault,
         sourcePubkey: keypair.publicKey(),
@@ -105142,7 +105154,7 @@ async function main() {
         }
         const blocking = findings.filter(isBlocking);
         if ((external_node_process_default()).env.GITHUB_STEP_SUMMARY) {
-            await summary.addRaw(renderFindingsSummaryMarkdown(findings), true).write();
+            await summary_summary.addRaw(renderFindingsSummaryMarkdown(findings), true).write();
         }
         if (blocking.length > 0) {
             throw new ActionError(`malware scan failed with ${blocking.length} high/critical finding(s); ` +
@@ -105156,10 +105168,17 @@ async function main() {
     // --- registry (fail loudly on malformed entries; never skip) ---
     const registry = loadRegistry(configPath);
     info(`registry OK: ${registry.contributors.length} contributor(s), ${registry.repos.length} repo(s), network=${registry.network}`);
+    // --- relay context (never constructed during dry-run) ---
+    const relayContext = createRelayContextForRun({
+        dryRun,
+        rpcUrlInput,
+        network: registry.network,
+        vaultContract: registry.vaultContract,
+        oracleSecret,
+    });
     // --- cycle boundary ---
     let cycleId;
     let sinceIso;
-    let relayContext;
     if (dryRun) {
         if (sinceInput === '')
             throw new ActionError('`since` input is required in dry-run mode');
@@ -105170,10 +105189,7 @@ async function main() {
         info(`dry-run: cycle #${cycleId}, window since ${sinceIso} (no on-chain queries)`);
     }
     else {
-        const rpcUrl = rpcUrlInput || defaultRpcUrl(registry.network);
-        const server = new rpc_server/* RpcServer */.vO(rpcUrl);
-        const vault = new contract/* Contract */.N(registry.vaultContract);
-        const keypair = base_keypair/* Keypair */.A.fromSecret(oracleSecret);
+        const { server, vault, keypair, rpcUrl } = relayContext;
         const manifestWindow = readLastManifestWindow(manifestDir);
         if (manifestWindow !== null) {
             // The committed audit trail is the source of truth: the contract has no
@@ -105217,7 +105233,6 @@ async function main() {
             sinceIso = parseSince(sinceInput);
             cycleId = parseCycleId(cycleIdInput);
         }
-        relayContext = { server, vault, keypair };
     }
     // --- ingestion + issue counts ---
     const octokit = getOctokit(githubToken);
@@ -105238,6 +105253,11 @@ async function main() {
         }
     }
     info(`issues counted: ${[...countsByGithub.entries()].map(([g, c]) => `${g}=${c}`).join(', ') || '(none)'}`);
+    // Structured output for tooling and summaries: sorted, deduplicated list of
+    // PR authors who closed issues but are not in the registry. Always set — an
+    // empty array when every author is registered — alongside the warning logs
+    // emitted above.
+    setOutput('unregistered_contributors', serializeUnregisteredContributors(unregistered));
     // --- payouts + manifest + merkle ---
     const payouts = computePayouts(countsByGithub, registry, poolAmount);
     const merkle = merkle_buildMerkleRoot(payouts.entries.map((entry) => ({ stellar: entry.stellar, amount: BigInt(entry.amount) })));
@@ -105283,14 +105303,27 @@ async function main() {
         feeBumpKeypair,
     });
     info(`relayed merkle root on-chain: tx=${relayResult.hash} status=${relayResult.status} ledger=${relayResult.ledger}`);
-    await summary
+    const summary = summary_summary
         .addHeading('Cycle closed on-chain')
         .addTable([
         ['cycle', 'tx hash', 'status', 'ledger'],
         [String(cycleId), relayResult.hash, relayResult.status, String(relayResult.ledger)],
     ])
-        .addRaw(`Merkle root: \`${merkleRootHex}\` — manifest: \`${manifestPath}\``)
-        .write();
+        .addRaw(`Merkle root: \`${merkleRootHex}\` — manifest: \`${manifestPath}\``);
+    if (unregistered.length > 0) {
+        summary
+            .addHeading('Unregistered PR authors (not paid)')
+            .addTable([
+            ['github', 'issues closed', 'repos'],
+            ...unregistered.map((entry) => [
+                entry.github,
+                String(entry.issues),
+                entry.repos.join(', '),
+            ]),
+        ])
+            .addRaw('Add them to the registry before the next cycle to be paid.');
+    }
+    await summary.write();
 }
 async function run() {
     try {

@@ -77,6 +77,17 @@ outputs:
     description: "Undistributed pool remainder in stroops, left in the vault."
   dry_run:
     description: "Whether the run was a dry run ('true' or 'false')."
+  unregistered_contributors:
+    description: >-
+      JSON array of PR authors who closed qualifying issues this cycle but are
+      not in the contributor registry (they are never paid). Each entry is
+      `{ github, issues, repos[] }` — the login exactly as GitHub returned it
+      (first-seen casing for unregistered logins), the number of distinct
+      issues closed, and the repos they were closed in. Entries are
+      deduplicated per login (case-insensitively) and sorted by handle; each
+      entry's repos are sorted. The array is empty when every PR author is
+      registered. Emitted alongside the existing warning logs and the job
+      summary.
 
 runs:
   using: node24

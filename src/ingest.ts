@@ -194,8 +194,16 @@ export async function findMergedPullRequests(
     }
   }
 
-  // Deterministic order regardless of API paging order: oldest merge first.
-  prs.sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number);
+  // Deterministic merged-time order: cycle-level dedup credits the first
+  // merged PR that closed an issue, so cross-repo iteration order must not
+  // decide attribution. Tie-break on owner/repo/number for stability.
+  prs.sort((a, b) => {
+    const byTime = Date.parse(a.mergedAt) - Date.parse(b.mergedAt);
+    if (byTime !== 0) return byTime;
+    const ka = `${a.owner}/${a.repo}#${a.number}`;
+    const kb = `${b.owner}/${b.repo}#${b.number}`;
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
   return { prs, warnings };
 }
 

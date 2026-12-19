@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { IngestError, extractClosingIssueRefs, findMergedPullRequests, type Octokit } from '../src/ingest.js';
+import {
+  IngestError,
+  extractClosingIssueRefs,
+  findMergedPullRequests,
+  ingestCycle,
+  type Octokit,
+} from '../src/ingest.js';
 import type { RepoRef } from '../schemas/splitstream.schema.js';
 
 interface StubPr {
@@ -121,6 +127,21 @@ describe('findMergedPullRequests (cycle window)', () => {
     expect(result.prs.map((p) => p.number)).toEqual([2, 3]);
   });
 
+  it('includes a PR merged at exactly `since` and excludes one merged 1ms before it', async () => {
+    // Millisecond precision at the boundary: the window is half-open, so the
+    // exact `since` instant is inside the cycle and `since - 1ms` is outside.
+    const since = '2026-08-01T00:00:00.000Z';
+    const result = await window(
+      [
+        pr(1, '2026-07-31T23:59:59.999Z'), // 1ms before since — excluded
+        pr(2, since),                       // exactly since — included
+        pr(3, '2026-08-01T00:00:00.001Z'), // 1ms after since — included
+      ],
+      since,
+    );
+    expect(result.prs.map((p) => p.number)).toEqual([2, 3]);
+  });
+
   it('normalises equivalent instants written in different offsets', async () => {
     // 2026-08-01T02:00:00+02:00 === 2026-08-01T00:00:00Z — the same instant, so
     // the PR sits exactly on the boundary and must be included either way round.
@@ -151,6 +172,37 @@ describe('findMergedPullRequests (cycle window)', () => {
 
   it('fails loudly on an unparseable window boundary', async () => {
     await expect(window([pr(1, '2026-08-05T00:00:00Z')], 'yesterday')).rejects.toThrow(IngestError);
+  });
+
+  it('returns merged PRs in merged-time order regardless of API/repo order', async () => {
+    const result = await window(
+      [
+        pr(10, '2026-08-03T00:00:00Z', 'late'),
+        pr(11, '2026-08-02T00:00:00Z', 'early'),
+      ],
+      '2026-08-01T00:00:00Z',
+    );
+    expect(result.prs.map((p) => p.number)).toEqual([11, 10]);
+  });
+});
+
+describe('ingestCycle', () => {
+  it('only emits contributions for merged PRs with closing keywords', async () => {
+    const stub = stubOctokit({
+      'acme/app': [
+        { ...pr(1, '2026-08-02T00:00:00Z'), body: 'Closes #1' },
+        { ...pr(2, '2026-08-02T00:00:00Z'), body: 'related to #2' }, // plain mention, not closed
+        { ...pr(3, null), body: 'Closes #3' }, // closed without merging
+      ],
+    });
+    const cycle = await ingestCycle(stub, REPOS, '2026-08-01T00:00:00Z');
+    expect(cycle.mergedPrCount).toBe(2);
+    expect(cycle.contributions).toHaveLength(1);
+    expect(cycle.contributions[0]).toMatchObject({
+      prNumber: 1,
+      prAuthor: 'octocat',
+      issueNumber: 1,
+    });
   });
 
   it('stops paging once a full page predates the window (updated-desc order)', async () => {

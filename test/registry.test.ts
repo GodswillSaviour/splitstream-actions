@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadRegistry, RegistryError } from '../src/registry.js';
+import { findContributor, loadRegistry, RegistryError } from '../src/registry.js';
 import { splitstreamConfigSchema } from '../schemas/splitstream.schema.js';
 
 const VALID_YAML = readFileSync(join(import.meta.dirname, 'fixtures', 'splitstream.valid.yml'), 'utf8');
@@ -127,5 +127,20 @@ describe('loadRegistry', () => {
     }
     expect(message).toContain('failed validation');
     expect(message).toContain('duplicate github handle');
+  });
+});
+
+describe('findContributor', () => {
+  const registry = loadRegistry(join(import.meta.dirname, 'fixtures', 'splitstream.valid.yml'));
+
+  it('looks up handles case-insensitively and returns the canonical registry entry', () => {
+    for (const spelling of ['octocat', 'OctoCat', 'OCTOCAT']) {
+      expect(findContributor(registry, spelling)?.github).toBe('octocat');
+    }
+  });
+
+  it('returns undefined for an unregistered handle regardless of casing', () => {
+    expect(findContributor(registry, 'not-a-contributor')).toBeUndefined();
+    expect(findContributor(registry, 'NOT-A-CONTRIBUTOR')).toBeUndefined();
   });
 });

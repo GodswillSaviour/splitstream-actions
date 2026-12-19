@@ -3,18 +3,13 @@ import { getOctokit } from '@actions/github';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
-import { Contract, Keypair, rpc } from '@stellar/stellar-sdk';
-import {
-  defaultRpcUrl,
-  describeError,
-  loadRegistry,
-  networkPassphrase,
-} from './registry.js';
+import { Keypair } from '@stellar/stellar-sdk';
+import { describeError, loadRegistry, networkPassphrase } from './registry.js';
 import { ingestCycle } from './ingest.js';
-import { countIssuesByContributor } from './counts.js';
+import { countIssuesByContributor, serializeUnregisteredContributors } from './counts.js';
 import { buildManifest, computePayouts, readLastManifestWindow } from './manifest.js';
 import { buildMerkleRoot } from './merkle.js';
-import { queryCycleInfo, relayCycleRoot } from './relay.js';
+import { createRelayContextForRun, queryCycleInfo, relayCycleRoot } from './relay.js';
 import { formatFinding, isBlocking, renderFindingsSummaryMarkdown, scanDirectory } from './scanner.js';
 
 /**
@@ -123,10 +118,18 @@ async function main(): Promise<void> {
     `registry OK: ${registry.contributors.length} contributor(s), ${registry.repos.length} repo(s), network=${registry.network}`,
   );
 
+  // --- relay context (never constructed during dry-run) ---
+  const relayContext = createRelayContextForRun({
+    dryRun,
+    rpcUrlInput,
+    network: registry.network,
+    vaultContract: registry.vaultContract,
+    oracleSecret,
+  });
+
   // --- cycle boundary ---
   let cycleId: number;
   let sinceIso: string;
-  let relayContext: { server: rpc.Server; vault: Contract; keypair: Keypair } | undefined;
 
   if (dryRun) {
     if (sinceInput === '') throw new ActionError('`since` input is required in dry-run mode');
@@ -135,10 +138,7 @@ async function main(): Promise<void> {
     cycleId = parseCycleId(cycleIdInput);
     core.info(`dry-run: cycle #${cycleId}, window since ${sinceIso} (no on-chain queries)`);
   } else {
-    const rpcUrl = rpcUrlInput || defaultRpcUrl(registry.network);
-    const server = new rpc.Server(rpcUrl);
-    const vault = new Contract(registry.vaultContract);
-    const keypair = Keypair.fromSecret(oracleSecret!);
+    const { server, vault, keypair, rpcUrl } = relayContext!;
 
     const manifestWindow = readLastManifestWindow(manifestDir);
     if (manifestWindow !== null) {
@@ -196,7 +196,6 @@ async function main(): Promise<void> {
       sinceIso = parseSince(sinceInput);
       cycleId = parseCycleId(cycleIdInput);
     }
-    relayContext = { server, vault, keypair };
   }
 
   // --- ingestion + issue counts ---
@@ -230,6 +229,12 @@ async function main(): Promise<void> {
   core.info(
     `issues counted: ${[...countsByGithub.entries()].map(([g, c]) => `${g}=${c}`).join(', ') || '(none)'}`,
   );
+
+  // Structured output for tooling and summaries: sorted, deduplicated list of
+  // PR authors who closed issues but are not in the registry. Always set — an
+  // empty array when every author is registered — alongside the warning logs
+  // emitted above.
+  core.setOutput('unregistered_contributors', serializeUnregisteredContributors(unregistered));
 
   // --- payouts + manifest + merkle ---
   const payouts = computePayouts(countsByGithub, registry, poolAmount);
@@ -286,14 +291,29 @@ async function main(): Promise<void> {
   core.info(
     `relayed merkle root on-chain: tx=${relayResult.hash} status=${relayResult.status} ledger=${relayResult.ledger}`,
   );
-  await core.summary
+  const summary = core.summary
     .addHeading('Cycle closed on-chain')
     .addTable([
       ['cycle', 'tx hash', 'status', 'ledger'],
       [String(cycleId), relayResult.hash, relayResult.status, String(relayResult.ledger)],
     ])
-    .addRaw(`Merkle root: \`${merkleRootHex}\` — manifest: \`${manifestPath}\``)
-    .write();
+    .addRaw(`Merkle root: \`${merkleRootHex}\` — manifest: \`${manifestPath}\``);
+
+  if (unregistered.length > 0) {
+    summary
+      .addHeading('Unregistered PR authors (not paid)')
+      .addTable([
+        ['github', 'issues closed', 'repos'],
+        ...unregistered.map((entry) => [
+          entry.github,
+          String(entry.issues),
+          entry.repos.join(', '),
+        ]),
+      ])
+      .addRaw('Add them to the registry before the next cycle to be paid.');
+  }
+
+  await summary.write();
 }
 
 async function run(): Promise<void> {
