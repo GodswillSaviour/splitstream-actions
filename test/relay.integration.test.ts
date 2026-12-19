@@ -3,6 +3,7 @@ import process from 'node:process';
 import {
   Account,
   Contract,
+  FeeBumpTransaction,
   Keypair,
   nativeToScVal,
   rpc,
