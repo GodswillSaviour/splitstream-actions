@@ -1,5 +1,6 @@
+import * as core from '@actions/core';
 import process from 'node:process';
-import { formatFinding, isBlocking, scanDirectory } from './scanner.js';
+import { formatFinding, isBlocking, renderFindingsSummaryMarkdown, scanDirectory } from './scanner.js';
 
 /**
  * Standalone runner for the malware scanner.
@@ -7,7 +8,9 @@ import { formatFinding, isBlocking, scanDirectory } from './scanner.js';
  * CI runs it on every pull request (`npm run scan`). Git history is scanned as
  * often as the working tree, so a high/critical finding must be fixed in the
  * commit, not skipped locally. Exits 1 when any high or critical finding is
- * present; low/medium findings are annotations only.
+ * present; low/medium findings are annotations only. When running in GitHub
+ * Actions, a markdown table of findings is also written to the job summary
+ * (`core.summary`) so reviewers see them on the run page.
  */
 const root = process.argv[2] ?? process.cwd();
 const findings = scanDirectory(root);
@@ -18,6 +21,10 @@ for (const finding of findings) {
   console.log(
     `::${level} file=${finding.file},line=${finding.line},title=${finding.rule}::${formatFinding(finding)}`,
   );
+}
+
+if (process.env.GITHUB_STEP_SUMMARY) {
+  await core.summary.addRaw(renderFindingsSummaryMarkdown(findings), true).write();
 }
 
 if (blocking.length > 0) {

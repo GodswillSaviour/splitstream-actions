@@ -36,4 +36,6 @@ pub enum SplitStreamError {
     CycleTotalExceeded = 19,
     /// Cycle ids must increase; this id is older than the latest posted cycle.
     CycleIdNotMonotonic = 20,
+    /// The configured address does not expose the SEP-41 token interface.
+    InvalidTokenAddress = 21,
 }

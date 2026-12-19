@@ -58,6 +58,13 @@ inputs:
       findings. Set to "false" to skip.
     required: false
     default: "true"
+  exclude_authors:
+    description: >-
+      Optional comma-separated list of GitHub handles whose merged PRs should be
+      excluded from issue counts and the payout denominator (e.g. maintainer
+      cleanup PRs). Case-insensitive; leading "@" is ignored.
+    required: false
+    default: ""
 
 outputs:
   cycle_id:

@@ -76,6 +76,11 @@ weekly `schedule` plus `workflow_dispatch`, with `CYCLE_POOL_AMOUNT` and
 Pass `dry_run: true` for a first run — it computes the manifest, dust remainder
 and Merkle root while skipping every ledger query and the relay.
 
+For a local token-based dry run that keeps the manifest outside the checkout,
+see [Running a local dry run](docs/local-dry-run.md). The complete
+`.github/splitstream.yml` field reference is in
+[Registry reference](docs/registry-reference.md).
+
 ## The count-based payout rule
 
 The single most important behavioural fact about this action. It is frozen, and
@@ -133,6 +138,9 @@ GITHUB_TOKEN / ORACLE_SECRET ┘                                                
 3. **Ingest** — for every repo in the registry, crawls merged PRs inside the
    window and matches GitHub closing keywords in PR bodies. Issue numbers are
    always resolved as owner/repo/issueNumber — numbers are only unique per repo.
+   A PR whose `updated_at` is later than `merged_at` has that timestamp recorded
+   as `bodyEditedAt` and produces a warning, because a post-merge body edit could
+   have added closing keywords and changed payout math.
 4. **Payouts** — the
    [count-based payout rule](#the-count-based-payout-rule) is applied per
    contributor. The leaf format is unchanged by that formula: the contract only
@@ -164,7 +172,7 @@ cycle, and payouts only to contributors who can prove their
 
 | Function | Auth | What it does |
 |---|---|---|
-| `initialize(admin, oracle, token)` | admin | One-time wiring of the dispute authority, the CI relay key and the token. |
+| `initialize(admin, oracle, token)` | admin | One-time wiring of the dispute authority, the CI relay key and a SEP-41 token contract; initialization rejects addresses that do not expose the token interface. |
 | `deposit(from, amount)` | `from` | Pulls pooled funds into the vault. |
 | `post_cycle_root(cycle_id, root, total_amount)` | oracle | The exact call `src/relay.ts` submits. Rejects re-posts and non-increasing cycle ids. |
 | `challenge_and_replace_root(cycle_id, new_root, new_total)` | admin | One correction during the 24h dispute window, before any claim. |
@@ -274,7 +282,10 @@ per-cycle configuration comes from repo variables:
 The workflow commits the generated manifest (`manifests/cycle-<id>.json`) as the
 audit trail and pushes it — the on-chain root must always be reproducible from
 git history. Manual runs can pass `dry_run: true` to self-test without touching
-the chain.
+the chain. Each run also uploads its generated manifest as an artifact for 90
+days. A dry run dispatched from an open PR's exact head commit posts or updates a
+comment with the computed cycle id, Merkle root, and dust remainder. The
+`malware_scan` dispatch input can be disabled only for a reviewed false positive.
 
 ## Action inputs & outputs
 
@@ -290,6 +301,7 @@ See [`action.yml`](action.yml) for the full reference. Key inputs:
 | `rpc_url` | no | Soroban RPC override; defaults from `network`. |
 | `manifest_dir` | no | Manifest output dir (default `manifests`). |
 | `malware_scan` | no | Scan the checkout for malware indicators before building the manifest and fail on high/critical findings (default `true`). |
+| `exclude_authors` | no | Optional comma-separated list of GitHub handles whose merged PRs are excluded from issue counts and the payout denominator (e.g. maintainer cleanup PRs). |
 
 Outputs: `cycle_id`, `manifest_path`, `merkle_root`, `dust_remainder`, `dry_run`.
 
@@ -310,12 +322,19 @@ The action is the **producer** of this format; [splitstream-sdk-cli] consumes it
 
 ```json
 {
+  "version": 1,
   "cycleId": 4,
   "generatedAt": "2026-09-10T00:00:00Z",
   "poolAmount": "5000000000",
   "totalIssuesClosed": 4,
   "entries": [
-    { "github": "octocat", "stellar": "GABCD...", "issuesClosed": 3, "amount": "3750000000" }
+    {
+      "github": "octocat",
+      "stellar": "GABCD...",
+      "issuesClosed": 3,
+      "amount": "3750000000",
+      "proof": ["<hex-encoded-32-byte-sibling>"]
+    }
   ],
   "dustRemainder": "3",
   "merkleRoot": "hex-encoded-32-byte-root"
@@ -324,7 +343,17 @@ The action is the **producer** of this format; [splitstream-sdk-cli] consumes it
 
 All amounts are decimal strings (stroops). `totalIssuesClosed` is the sum of
 `entries[].issuesClosed` — the payout denominator. `dustRemainder` is always
-present — even when it is `"0"`.
+present — even when it is `"0"`. `version` is the manifest format version
+(currently `1`); new manifests always include it, and consumers must reject
+missing or unsupported versions. Manifests written before this field existed
+are still read as legacy v1 by cycle-window discovery. See the
+[manifest reference](docs/manifest-reference.md#format-version).
+
+Run `npm run verify:manifest` to validate committed
+`manifests/cycle-<id>.json` files and re-derive their Merkle roots. A successful
+check prints `OK` and exits `0`; a missing, malformed, unversioned/unsupported,
+or mismatched manifest prints `FAIL` and exits non-zero. Pass a cycle id (for
+example `npm run verify:manifest -- 4`) or a manifest path to check one file.
 
 ## Merkle leaf format
 
@@ -388,6 +417,7 @@ npm run check      # typecheck + unit tests + ncc build
 npm test           # unit tests only
 npm run test:integration  # gated testnet suite (skips unless gates are set)
 npm run typecheck
+npm run verify:manifest  # verify manifests/cycle-<id>.json roots
 npm run build      # ncc bundle -> dist/ (action runtime uses dist/index.js)
 
 # Soroban contract (Rust)

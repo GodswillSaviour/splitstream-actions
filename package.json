@@ -12,10 +12,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "vitest run test/relay.integration.test.ts",
+    "docs:check": "node scripts/check-docs.mjs",
     "build": "ncc build src/index.ts -o dist --license licenses.txt && npm run scan:build",
     "scan:build": "ncc build src/scan-cli.ts -o dist/scan",
     "scan": "node dist/scan/index.js",
     "scan:ci": "npm run scan:build && npm run scan",
+    "verify-manifest:build": "ncc build src/verify-manifest-cli.ts -o dist/verify-manifest",
+    "verify:manifest": "node dist/verify-manifest/index.js",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "keywords": [

@@ -26,16 +26,26 @@ on:
         description: "Commit the generated manifest to this repo as the audit trail."
         type: boolean
         default: true
+      malware_scan:
+        description: "Run the malware scan before computing the manifest. Disable only for a reviewed false positive."
+        type: boolean
+        default: true
 
 permissions:
   contents: write
   issues: read
-  pull-requests: read
+  pull-requests: write
 
 jobs:
   close-cycle:
     runs-on: ubuntu-latest
     steps:
+      - name: Reject forked repositories
+        if: github.event.repository.fork == true
+        run: |
+          echo "::error::This workflow handles relay secrets and cannot run in a fork. Run it from the canonical repository."
+          exit 1
+
       # Fail fast with an actionable message. Without this, an unset
       # CYCLE_POOL_AMOUNT surfaces as the opaque platform error "Input required
       # and not supplied: cycle_pool_amount". Only the schedule path needs the
@@ -60,6 +70,7 @@ jobs:
           cycle_id: ${{ github.event_name == 'schedule' && vars.CYCLE_ID || inputs.cycle_id }}
           since: ${{ inputs.since }}
           dry_run: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
+          malware_scan: ${{ github.event_name == 'schedule' && 'true' || inputs.malware_scan }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Relay/oracle keypair — never log it, never commit it, never echo it.
@@ -67,6 +78,81 @@ jobs:
           # Optional: a separate funded keypair to fee-bump the relay tx when
           # the oracle account's own XLM balance is a concern.
           FEE_BUMP_SECRET_KEY: ${{ secrets.FEE_BUMP_SECRET_KEY }}
+
+      - name: Upload distribution manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: cycle-${{ steps.close.outputs.cycle_id }}-manifest
+          path: ${{ steps.close.outputs.manifest_path }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Comment dry-run result on pull request
+        if: steps.close.outputs.dry_run == 'true'
+        uses: actions/github-script@v7
+        env:
+          CYCLE_ID: ${{ steps.close.outputs.cycle_id }}
+          MERKLE_ROOT: ${{ steps.close.outputs.merkle_root }}
+          DUST_REMAINDER: ${{ steps.close.outputs.dust_remainder }}
+          MANIFEST_PATH: ${{ steps.close.outputs.manifest_path }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const { data: pullRequests } =
+              await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner,
+                repo,
+                commit_sha: context.sha,
+              });
+            const matchingPullRequests = pullRequests.filter(
+              (pullRequest) => pullRequest.state === 'open' && pullRequest.head.sha === context.sha,
+            );
+
+            if (matchingPullRequests.length === 0) {
+              core.notice('No open pull request has this exact head commit; no dry-run comment was posted.');
+              return;
+            }
+
+            const marker = '<!-- splitstream-cycle-dry-run-result -->';
+            const body = [
+              '### SplitStream cycle dry-run result',
+              marker,
+              '',
+              `- Cycle: \`${process.env.CYCLE_ID}\``,
+              `- Merkle root: \`${process.env.MERKLE_ROOT}\``,
+              `- Dust remainder: \`${process.env.DUST_REMAINDER}\` stroops`,
+              `- Manifest: \`${process.env.MANIFEST_PATH}\` (available in this run's artifacts)`,
+              '',
+              `[View workflow run](${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId})`,
+            ].join('\n');
+
+            for (const pullRequest of matchingPullRequests) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: pullRequest.number,
+                per_page: 100,
+              });
+              const existingComment = comments.find(
+                (comment) => comment.user?.type === 'Bot' && comment.body?.includes(marker),
+              );
+
+              if (existingComment) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existingComment.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pullRequest.number,
+                  body,
+                });
+              }
+            }
 
       - name: Commit distribution manifest (audit trail)
         if: steps.close.outputs.dry_run == 'false' && (github.event_name == 'schedule' || inputs.commit_manifest)

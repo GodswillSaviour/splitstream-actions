@@ -36,6 +36,15 @@ export interface MergedPullRequest {
   author: string;
   mergedAt: string; // ISO 8601
   body: string | null;
+  /** GitHub's `updated_at` for the PR, when present (ISO 8601). */
+  updatedAt: string | null;
+  /**
+   * Timestamp of a post-merge PR update, or null when none was observed.
+   * GitHub's REST API exposes no separate body-edit timestamp, so an
+   * `updated_at` later than `mergedAt` is recorded here and warned about as a
+   * possible post-merge body edit that changed closing references.
+   */
+  bodyEditedAt: string | null;
 }
 
 /** One (PR, closing issue) pair that survived ingestion. */
@@ -96,20 +105,39 @@ export async function findMergedPullRequests(
   }
 
   for (const { owner, name: repo } of repos) {
-    let results: Array<{
+    // GitHub's list endpoint cannot filter by merged_at, so narrow the crawl
+    // by ordering: sort by updated_at descending and stop paging once a whole
+    // page was last updated before the window. That is safe because merging
+    // updates a PR, so merged_at <= updated_at — a PR merged inside the
+    // window cannot appear on a page where every updated_at predates it. The
+    // exact merged_at >= since filter below still decides inclusion.
+    const results: Array<{
       number: number;
       title: string;
       body: string | null;
       merged_at: string | null;
+      updated_at: string;
       user: { login: string } | null;
-    }>;
+    }> = [];
     try {
-      results = await octokit.paginate(octokit.rest.pulls.list, {
-        owner,
-        repo,
-        state: 'closed',
-        per_page: 100,
-      });
+      for (let page = 1; ; page++) {
+        const { data } = await octokit.rest.pulls.list({
+          owner,
+          repo,
+          state: 'closed',
+          sort: 'updated',
+          direction: 'desc',
+          per_page: 100,
+          page,
+        });
+        results.push(...data);
+        if (data.length < 100) break;
+        const pagePredatesWindow = data.every((pr) => {
+          const updatedMs = Date.parse(pr.updated_at);
+          return !Number.isNaN(updatedMs) && updatedMs < sinceMs;
+        });
+        if (pagePredatesWindow) break;
+      }
     } catch (err) {
       throw new IngestError(
         `failed to list closed PRs for ${owner}/${repo}: ${describeError(err)}`,
@@ -132,6 +160,26 @@ export async function findMergedPullRequests(
         warnings.push(`PR #${pr.number} in ${owner}/${repo} has no author; skipped`);
         continue;
       }
+
+      const updatedAt = pr.updated_at ?? null;
+      let bodyEditedAt: string | null = null;
+      if (updatedAt !== null) {
+        const updatedAtMs = Date.parse(updatedAt);
+        if (Number.isNaN(updatedAtMs)) {
+          warnings.push(
+            `PR #${pr.number} in ${owner}/${repo} has an unparseable updated_at '${updatedAt}'; ` +
+              `post-merge edit detection skipped`,
+          );
+        } else if (updatedAtMs > mergedAtMs) {
+          bodyEditedAt = updatedAt;
+          warnings.push(
+            `PR #${pr.number} in ${owner}/${repo} was updated after merge at ${updatedAt} ` +
+              `(merged_at ${pr.merged_at}); its body may have been edited post-merge and changed ` +
+              `closing references — verify before payout`,
+          );
+        }
+      }
+
       prs.push({
         owner,
         repo,
@@ -140,10 +188,14 @@ export async function findMergedPullRequests(
         author,
         mergedAt: pr.merged_at,
         body: pr.body ?? null,
+        updatedAt,
+        bodyEditedAt,
       });
     }
   }
 
+  // Deterministic order regardless of API paging order: oldest merge first.
+  prs.sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number);
   return { prs, warnings };
 }
 

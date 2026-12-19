@@ -20,7 +20,8 @@ rustup target add wasm32v1-none   # already declared in rust-toolchain.toml
 | `npm test` | `vitest run` — all unit tests. |
 | `npm run test:watch` | vitest in watch mode. |
 | `npm run test:integration` | `vitest run test/relay.integration.test.ts` — gated, see below. |
-| `npm run build` | `ncc build src/index.ts -o dist` — the action bundle. |
+| `npm run verify:manifest` | Validate `manifests/cycle-<id>.json` (version, shape) and re-derive each Merkle root; exits non-zero on missing, malformed, unsupported, or mismatched manifests. Pass a cycle id or path to check one file. |
+| `npm run build` | `ncc build src/index.ts -o dist` plus the `dist/scan` and `dist/verify-manifest` CLI bundles. |
 | `npm run check` | `typecheck` + `test` + `build`. This is exactly what the Node CI job runs on every push and PR to `main`. |
 | `cargo test --workspace` | Contract unit tests, including the cross-language Merkle golden fixture. |
 | `cargo fmt --all -- --check` | Rust formatting gate. |
@@ -39,8 +40,10 @@ src/index.ts                   orchestrator (inputs -> pipeline -> relay)
 src/registry.ts                loads + validates splitstream.yml
 src/ingest.ts                  Octokit: merged PRs + closing refs (no label reading)
 src/counts.ts                  distinct closed issues per contributor
-src/manifest.ts                floor payout formula + dust remainder + manifest format
+src/manifest.ts                floor payout formula + dust remainder + manifest format/version
 src/merkle.ts                  leaf XDR hashing + sorted-pair tree
+src/verify-manifest.ts         manifest verification logic + CLI runner
+src/verify-manifest-cli.ts     standalone verify:manifest entrypoint
 src/relay.ts                   Soroban RPC: cycle query, build/sign/submit/confirm
 schemas/splitstream.schema.ts  the zod registry schema
 Cargo.toml                     Rust workspace root

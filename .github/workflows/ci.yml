@@ -30,6 +30,9 @@ jobs:
       - name: Typecheck, unit tests, and ncc build
         run: npm run check
 
+      - name: Validate documentation links and examples
+        run: npm run docs:check
+
   # Its own job on purpose: rulesets require check-run names, and a step inside
   # the "npm run check" job gets no check-run name of its own. This job name is
   # the required-status context "Malware scan".

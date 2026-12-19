@@ -66,6 +66,12 @@ impl SplitStreamVault {
             return Err(SplitStreamError::AlreadyInitialized);
         }
         admin.require_auth();
+        if token::TokenClient::new(&env, &token)
+            .try_decimals()
+            .is_err()
+        {
+            return Err(SplitStreamError::InvalidTokenAddress);
+        }
         storage::set_admin(&env, &admin);
         storage::set_oracle(&env, &oracle);
         storage::set_token(&env, &token);

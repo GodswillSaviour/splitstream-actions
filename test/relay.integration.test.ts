@@ -3,10 +3,10 @@ import process from 'node:process';
 import {
   Account,
   Contract,
-  FeeBumpTransaction,
   Keypair,
   nativeToScVal,
   rpc,
+  scValToBigInt,
   Transaction,
   xdr,
 } from '@stellar/stellar-sdk';
@@ -90,6 +90,59 @@ describe('relayCycleRoot oracle self-verification (unit)', () => {
       }),
     ).rejects.toThrow(/getAccount reached/);
     expect(rpcCalled).toBe(true);
+  });
+
+  it('encodes total_amount as ScVal i128 (never u64 or JS number) in post_cycle_root (#126)', async () => {
+    const keypair = Keypair.random();
+    // Value exceeding Number.MAX_SAFE_INTEGER to also guard against JS number truncation.
+    const totalAmount = 10_000_000_000_000_000_123n;
+    const cycleId = 7;
+    const root = Buffer.alloc(32, 0xcd);
+    let capturedTx: Transaction | undefined;
+
+    const stubServer = {
+      getAccount: async (pubkey: string) => new Account(pubkey, '100'),
+      prepareTransaction: async (tx: Transaction) => {
+        capturedTx = tx;
+        throw new Error('stop after prepareTransaction capture');
+      },
+    } as unknown as rpc.Server;
+
+    await expect(
+      relayCycleRoot({
+        server: stubServer,
+        vault: new Contract('CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM'),
+        keypair,
+        expectedOracleAccount: keypair.publicKey(),
+        networkPassphrase: networkPassphrase('testnet'),
+        cycleId,
+        root,
+        totalAmount,
+      }),
+    ).rejects.toThrow(/stop after prepareTransaction capture/);
+
+    expect(capturedTx).toBeDefined();
+    const envelope = capturedTx!.toEnvelope();
+    expect(envelope.type).toBe('envelopeTypeTx');
+    if (envelope.type !== 'envelopeTypeTx') throw new Error('expected envelopeTypeTx');
+    const txBody = envelope.v1.tx.operations[0]!.body;
+    expect(txBody.type).toBe('invokeHostFunction');
+    if (txBody.type !== 'invokeHostFunction') throw new Error('expected invokeHostFunction');
+    const hostFn = txBody.invokeHostFunctionOp.hostFunction;
+    expect(hostFn.type).toBe('hostFunctionTypeInvokeContract');
+    if (hostFn.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('expected hostFunctionTypeInvokeContract');
+    }
+
+    const args = hostFn.invokeContract.args;
+    expect(args).toHaveLength(3);
+    // arg 0: cycle_id as u64
+    expect(args[0]!.type).toBe('scvU64');
+    // arg 1: root as 32-byte Bytes
+    expect(args[1]!.type).toBe('scvBytes');
+    // arg 2: total_amount strictly encoded as i128
+    expect(args[2]!.type).toBe('scvI128');
+    expect(scValToBigInt(args[2]!)).toBe(totalAmount);
   });
 });
 

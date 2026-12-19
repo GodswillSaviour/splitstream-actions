@@ -34,6 +34,22 @@ export interface ScanOptions {
   ignore?: string[];
   /** Maximum file size to read, in bytes. Default 2 MiB. */
   maxFileBytes?: number;
+  /**
+   * Maximum line length (chars) fed to the regex rules. Longer lines are
+   * matched only up to this bound and reported with a `scan-limit` finding,
+   * so pathological inputs cannot make matching unbounded. Default 10,000.
+   */
+  maxLineLength?: number;
+  /**
+   * Per-file time budget in milliseconds, checked between lines. When it is
+   * exceeded the rest of the file is skipped and reported with a
+   * `scan-timeout` finding. JavaScript regexes cannot be interrupted
+   * mid-match, so this bounds total work per file rather than any single
+   * match; the line-length cap bounds each match's input. Default 1,000.
+   */
+  maxScanMsPerFile?: number;
+  /** Clock override for tests. Defaults to Date.now. */
+  now?: () => number;
 }
 
 const DEFAULT_IGNORE = [
@@ -138,13 +154,48 @@ function snippetOf(line: string): string {
   return trimmed.length > 160 ? `${trimmed.slice(0, 157)}...` : trimmed;
 }
 
-/** Scans one text payload and returns every rule match. */
-export function scanText(file: string, content: string): Finding[] {
+/**
+ * Scans one text payload and returns every rule match.
+ *
+ * Matching is bounded (see ScanOptions): each line is truncated to
+ * `maxLineLength` before the rules run, and a per-file deadline is checked
+ * between lines. Hitting either bound produces a low-severity finding
+ * (`scan-limit` / `scan-timeout`) so unscanned content is reported, never
+ * silently treated as clean.
+ */
+export function scanText(file: string, content: string, options: ScanOptions = {}): Finding[] {
+  const maxLineLength = options.maxLineLength ?? 10_000;
+  const maxScanMs = options.maxScanMsPerFile ?? 1_000;
+  const now = options.now ?? Date.now;
+  const deadline = now() + maxScanMs;
   const findings: Finding[] = [];
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.length === 0) continue;
+    const rawLine = lines[i]!;
+    if (rawLine.length === 0) continue;
+    if (now() > deadline) {
+      findings.push({
+        file,
+        line: i + 1,
+        rule: 'scan-timeout',
+        severity: 'low',
+        message: `Per-file scan budget of ${maxScanMs}ms exceeded; remaining lines not scanned`,
+        snippet: snippetOf(rawLine),
+      });
+      break;
+    }
+    let line = rawLine;
+    if (rawLine.length > maxLineLength) {
+      line = rawLine.slice(0, maxLineLength);
+      findings.push({
+        file,
+        line: i + 1,
+        rule: 'scan-limit',
+        severity: 'low',
+        message: `Line exceeds ${maxLineLength} chars; only the first ${maxLineLength} were scanned`,
+        snippet: snippetOf(rawLine),
+      });
+    }
     for (const rule of SCAN_RULES) {
       rule.pattern.lastIndex = 0;
       if (!rule.pattern.test(line)) continue;
@@ -190,7 +241,7 @@ export function scanDirectory(rootDir: string, options: ScanOptions = {}): Findi
       if (stat.size > maxBytes) continue;
       const content = readFileSync(full, 'utf8');
       if (content.includes('\u0000')) continue; // binary
-      findings.push(...scanText(rel.split('\\').join('/'), content));
+      findings.push(...scanText(rel.split('\\').join('/'), content, options));
     }
   };
 
@@ -204,4 +255,39 @@ export function isBlocking(finding: Finding): boolean {
 
 export function formatFinding(finding: Finding): string {
   return `${finding.file}:${finding.line} [${finding.severity}] ${finding.rule}: ${finding.message}`;
+}
+
+/** Escapes a value for safe inclusion in a markdown table cell. */
+function escapeTableCell(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+/**
+ * Renders findings as a short markdown table for the Action job summary
+ * (`core.summary`), so reviewers see them on the run page. Rows are capped;
+ * any overflow is reported as a count, never silently dropped.
+ */
+export function renderFindingsSummaryMarkdown(findings: Finding[], maxRows = 50): string {
+  const lines: string[] = ['## Malware scan findings', ''];
+  if (findings.length === 0) {
+    lines.push('No findings.');
+    return lines.join('\n');
+  }
+  const blocking = findings.filter(isBlocking).length;
+  lines.push(
+    `${findings.length} finding(s), ${blocking} blocking (high/critical).`,
+    '',
+    '| File | Line | Severity | Rule | Message |',
+    '| --- | ---: | --- | --- | --- |',
+  );
+  for (const finding of findings.slice(0, maxRows)) {
+    lines.push(
+      `| ${escapeTableCell(finding.file)} | ${finding.line} | ${finding.severity} | ` +
+        `${escapeTableCell(finding.rule)} | ${escapeTableCell(finding.message)} |`,
+    );
+  }
+  if (findings.length > maxRows) {
+    lines.push('', `…and ${findings.length - maxRows} more finding(s) not shown.`);
+  }
+  return lines.join('\n');
 }
