@@ -30,6 +30,23 @@ test: end-to-end testnet relay integration test (gated)
 docs: add README, CONTRIBUTING, SECURITY
 ```
 
+## Contribution tracking
+
+The cycle-close Action credits contributions by scanning the **body** of each
+merged PR for GitHub closing keywords (`src/ingest.ts`). For a PR to be
+counted:
+
+- Put the closing keyword directly in the **PR description** — comments and
+  commit messages are not scanned.
+- Use a recognized keyword: `close`, `closes`, `closed`, `fix`, `fixes`,
+  `fixed`, `resolve`, `resolves`, or `resolved`, followed by the issue number —
+  e.g. `Closes #121`. The issue closes automatically when the PR merges.
+- Reference issues in the same repository (`#123` or `/issues/123`):
+  `owner/repo#123` cross-repository references are not counted.
+- Keywords inside code blocks, blockquotes, or HTML comments are ignored.
+- Do not add references by editing the description after merge — post-merge
+  body edits are detected and flagged for manual verification before payout.
+
 ## Non-negotiables checklist
 
 - [ ] Merkle leaf hashing verified byte-identical to splitstream-core via the
